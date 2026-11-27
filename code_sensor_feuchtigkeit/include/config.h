@@ -54,19 +54,34 @@ constexpr bool  DECIMAL_COMMA = true;   // 21,5 statt 21.5
 constexpr float MAX_FS_USAGE  = 0.90f;  // ab 90 % Belegung älteste Datei löschen
 
 // ---------- Feuchtesensor (resistiv, Spannungsteiler an A0) ----------
-constexpr int   ADC_SAMPLES = 16;       // Mittelwert gegen Rauschen
+//constexpr int   ADC_SAMPLES = 16;       // Mittelwert gegen Rauschen
 
 // Sensor nur während der Messung bestromen (gegen Korrosion/Elektrolyse der
 // Elektroden): Versorgung des Spannungsteilers an diesen GPIO statt an 3,3 V.
 // -1 = Sensor hängt dauerhaft an 3,3 V.
-constexpr int      MOIST_POWER_PIN   = D5;   // GPIO14
-constexpr uint32_t MOIST_SETTLE_MS   = 10;   // Wartezeit nach dem Einschalten
+//constexpr int      MOIST_POWER_PIN   = D5;   // GPIO14
+//constexpr uint32_t MOIST_SETTLE_MS   = 10;   // Wartezeit nach dem Einschalten
 
 // Kalibrierung: A0-Rohwert bei trockenem Sensor (Luft) und in Wasser.
 // Auf der Webseite den Rohwert ablesen und hier eintragen.
 // Funktioniert in beide Richtungen (nass > trocken oder nass < trocken).
-constexpr int MOIST_RAW_DRY = 1023;
-constexpr int MOIST_RAW_WET = 300;
+//constexpr int MOIST_RAW_DRY = 1023;
+//constexpr int MOIST_RAW_WET = 300;
+
+constexpr int      MOIST_PIN         = A0;
+constexpr int      ADC_SAMPLES       = 16;     // Mittelwert gegen Rauschen
+
+// Kapazitiver CAP-SHYG läuft meist dauerhaft an VU/VIN (5 V) -> -1.
+// Nur auf einen GPIO (z. B. D5 / GPIO14) setzen, wenn du aktiv schaltest
+// (z. B. über einen MOSFET bei 5 V).
+constexpr int      MOIST_POWER_PIN   = -1;     // -1 = dauerhaft versorgt
+constexpr uint32_t MOIST_SETTLE_MS   = 30;     // Einschwingzeit nach Einschalten (falls geschaltet)
+
+// Kalibrierung (NodeMCU A0: 0..1023) für BerryBase CAP-SHYG:
+// Auf Webseite/Serial Monitor Rohwert bei Luft (DRY) und Wasser (WET) ablesen und eintragen.
+constexpr int      MOIST_RAW_DRY     = 880;    // Trocken (Luft) -> höherer Rohwert
+constexpr int      MOIST_RAW_WET     = 400;    // Nass (Wasser/Erde) -> niedrigerer Rohwert
+
 
 // ---------- Messwerte ----------
 // Pro Messwert: CSV-Spaltenname, Anzeigename, Einheit, Nachkommastellen.
