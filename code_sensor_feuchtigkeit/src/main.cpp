@@ -1,14 +1,14 @@
 /*
- * ESP8266 (NodeMCU v2) CSV-Logger mit NTP-Zeitstempel (Analogsensor an A0)
+ * ESP8266 (NodeMCU v2) Bodenfeuchte-Logger (BerryBase CAP-SHYG an A0)
  * --------------------------------------------------------------------------
  * - WLAN + NTP (MEZ/MESZ), Fallback-AP, Browser-Zeit       -> net.cpp
- * - Bodenfeuchte (resistiv) an A0, Live-Werte alle 2 s     -> sensors.cpp
- * - CSV pro Tag in LittleFS (/log_YYYY-MM-DD.csv),
- *   älteste Datei wird bei ~90 % Belegung gelöscht          -> storage.cpp
- * - Webseite mit Live-Werten, Dateiliste, JSON-API          -> web.cpp
+ * - Kapazitiver Feuchtesensor an A0, Live-Werte alle 1 s    -> sensors.h / sensors.cpp
+ * - 5-Minuten-Messreihen (Start/Stop), Ablage im Ordner
+ *   mit Datum/Uhrzeit & ~90 % Speicherbereinigung         -> storage.h / storage.cpp
+ * - Webseite mit 1s-Live-Werten, Start/Stop, Plot & CSV     -> web.h / web.cpp
  * - OTA-Update über WLAN                                    -> ota.cpp
  *
- * Einstellungen: include/config.h, Zugangsdaten: secrets.ini
+ * Einstellungen: config.h, Zugangsdaten: secrets.ini
  */
 
 #include "main.h"
@@ -25,6 +25,8 @@ void setup() {
 
   setupStorage();
   setupSensors();
+  updateCurrentValues();
+
   connectWifi();
   setupTime();
   setupWebServer();

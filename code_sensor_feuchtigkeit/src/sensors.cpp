@@ -1,19 +1,51 @@
 #include "sensors.h"
 #include <math.h>
 
+#ifndef MOIST_PIN
+  #define MOIST_PIN A0
+#endif
+
+#ifndef MOIST_POWER_PIN
+  #define MOIST_POWER_PIN -1
+#endif
+
+#ifndef MOIST_SETTLE_MS
+  #define MOIST_SETTLE_MS 30
+#endif
+
+#ifndef ADC_SAMPLES
+  #define ADC_SAMPLES 16
+#endif
+
+#ifndef SAMPLE_INTERVAL_MS
+  #define SAMPLE_INTERVAL_MS 1000UL
+#endif
+
+#ifndef MOIST_RAW_DRY
+  #define MOIST_RAW_DRY 880.0f
+#endif
+
+#ifndef MOIST_RAW_WET
+  #define MOIST_RAW_WET 400.0f
+#endif
+
 float    currentValues[NUM_VALUES] = {0.0f, 0.0f};
 uint32_t currentValuesMillis = 0;
 bool     haveValues = false;
 
 static uint32_t s_lastSample = 0;
 
+// Rohwert linear zwischen Trocken- und Nasskalibrierung auf 0..100 % abbilden
 static float rawToMoisturePercent(float raw) {
-  const float span = MOIST_RAW_WET - MOIST_RAW_DRY;
+  const float dry = static_cast<float>(MOIST_RAW_DRY);
+  const float wet = static_cast<float>(MOIST_RAW_WET);
+  const float span = wet - dry;
+
   if (fabsf(span) < 1e-6f) {
     return 0.0f;
   }
 
-  const float pct = ((raw - MOIST_RAW_DRY) * 100.0f) / span;
+  const float pct = ((raw - dry) * 100.0f) / span;
   return constrain(pct, 0.0f, 100.0f);
 }
 
@@ -30,7 +62,7 @@ static float readMoistureRaw() {
 
   for (int i = 0; i < samples; i++) {
     sum += static_cast<uint32_t>(analogRead(MOIST_PIN));
-    delayMicroseconds(250);
+    delayMicroseconds(200);
     yield();
   }
 
@@ -64,11 +96,13 @@ void updateCurrentValues() {
   float v[NUM_VALUES] = {0.0f, 0.0f};
   readSensors(v);
 
+  const uint32_t nowMs = millis();
+
   noInterrupts();
   for (int i = 0; i < NUM_VALUES; i++) {
     currentValues[i] = v[i];
   }
-  currentValuesMillis = millis();
+  currentValuesMillis = nowMs;
   haveValues = true;
   interrupts();
 }

@@ -1,11 +1,11 @@
 #include "net.h"
 #include <sys/time.h>
 
-static bool     s_timeSynced    = false;
-static bool     s_apActive      = false;
-static uint32_t s_lastConnected = 0;   // millis() der letzten bestehenden Verbindung
-static uint32_t s_connectedSince = 0;  // 0 = gerade nicht verbunden
-static uint32_t s_lastRetry     = 0;
+static bool     s_timeSynced     = false;
+static bool     s_apActive       = false;
+static uint32_t s_lastConnected  = 0;   // millis() der letzten bestehenden Verbindung
+static uint32_t s_connectedSince = 0;   // 0 = gerade nicht verbunden
+static uint32_t s_lastRetry      = 0;
 static String   s_apSsid;
 
 // ===================== WLAN / Accesspoint =====================
@@ -31,11 +31,12 @@ static void startAp() {
   WiFi.mode(WIFI_AP_STA);
   bool ok = WiFi.softAP(apSsid().c_str(), AP_PASSWORD);
   s_apActive = ok;
-  if (ok)
+  if (ok) {
     Serial.printf("Accesspoint aktiv: %s  ->  http://%s\n",
                   apSsid().c_str(), WiFi.softAPIP().toString().c_str());
-  else
+  } else {
     Serial.println("Accesspoint konnte nicht gestartet werden");
+  }
 }
 
 static void stopAp() {
@@ -67,9 +68,12 @@ void connectWifi() {
 
   Serial.print("WLAN verbinden");
   uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
-    delay(500);
-    Serial.print(".");
+  while (WiFi.status() != WL_CONNECTED && (millis() - start) < WIFI_CONNECT_TIMEOUT_MS) {
+    delay(250);
+    yield();
+    if (((millis() - start) % 1000UL) < 250UL) {
+      Serial.print(".");
+    }
   }
   Serial.println();
 
@@ -95,7 +99,7 @@ void handleWifi() {
 
     // AP erst abschalten, wenn die Verbindung eine Weile stabil ist
     // und niemand mehr am AP hängt
-    if (s_apActive && now - s_connectedSince >= AP_OFF_AFTER_CONNECT_MS &&
+    if (s_apActive && (now - s_connectedSince) >= AP_OFF_AFTER_CONNECT_MS &&
         WiFi.softAPgetStationNum() == 0) {
       stopAp();
     }
@@ -109,13 +113,13 @@ void handleWifi() {
   }
 
   // Längere Zeit ohne WLAN -> AP öffnen
-  if (!s_apActive && now - s_lastConnected >= AP_START_AFTER_LOSS_MS) {
+  if (!s_apActive && (now - s_lastConnected) >= AP_START_AFTER_LOSS_MS) {
     startAp();
   }
 
   // Regelmäßig neu verbinden - aber nicht, solange jemand am AP hängt,
   // denn die Suche wechselt den Kanal und würfe die AP-Clients raus
-  if (now - s_lastRetry >= WIFI_RETRY_INTERVAL_MS) {
+  if ((now - s_lastRetry) >= WIFI_RETRY_INTERVAL_MS) {
     s_lastRetry = now;
     if (!s_apActive || WiFi.softAPgetStationNum() == 0) {
       Serial.println("WLAN: neuer Verbindungsversuch");
@@ -164,7 +168,7 @@ String formatLocalTime(const char* fmt) {
 
 bool setTimeFromEpoch(uint32_t epoch) {
   if (epoch < 1700000000UL) return false;   // offensichtlich ungültig
-  struct timeval tv = { (time_t)epoch, 0 };
+  struct timeval tv = { static_cast<time_t>(epoch), 0 };
   settimeofday(&tv, nullptr);
   Serial.printf("Zeit vom Browser gesetzt: %s\n", formatLocalTime("%d.%m.%Y %H:%M:%S").c_str());
   return true;
