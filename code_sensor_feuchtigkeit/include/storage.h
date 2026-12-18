@@ -13,7 +13,8 @@ void handleLogging();
 void writeLogLine();
 
 // Messung über Webinterface starten / stoppen (läuft auf dem ESP unabhängig vom Client)
-bool startMeasurement();
+bool startMeasurement(uint32_t intervalMinutes);
+uint32_t getLogIntervalSeconds();
 bool stopMeasurement();
 
 // Status- und Pfadabfragen für Webinterface / main.cpp

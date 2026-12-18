@@ -68,10 +68,16 @@ constexpr int      ADC_SAMPLES     = 16;     // Mittelwert gegen Rauschen
 constexpr int      MOIST_POWER_PIN = -1;     // -1 = dauerhaft versorgt
 constexpr uint32_t MOIST_SETTLE_MS = 30;     // Einschwingzeit nach Einschalten (falls geschaltet)
 
-// Kalibrierung (NodeMCU A0: 0..1023) für BerryBase CAP-SHYG:
-// Auf Webseite/Serial Monitor Rohwert bei Luft (DRY) und Wasser (WET) ablesen und eintragen.
-constexpr int      MOIST_RAW_DRY   = 880;    // Trocken (Luft) -> höherer Rohwert
-constexpr int      MOIST_RAW_WET   = 400;    // Nass (Wasser/Erde) -> niedrigerer Rohwert
+// Kalibrierung (NodeMCU A0: 0..1023):
+// Nur Rohwerte im Bereich 300..700 werden ausgewertet.
+// Die logarithmische Formel wird fuer Werte innerhalb des Bereichs verwendet;
+// die Endpunkte werden gemaess Vorgabe auf exakt 50 % bzw. 0 % festgelegt.
+constexpr float MOIST_RAW_MIN      = 300.0f;
+constexpr float MOIST_RAW_MAX      = 700.0f;
+constexpr float MOIST_FEUCHTE_MIN  = 50.0f;
+constexpr float MOIST_FEUCHTE_MAX  = 0.0f;
+constexpr float MOIST_LOG_FACTOR   = -56.41f;
+constexpr float MOIST_LOG_OFFSET   = 371.88f;
 
 // ---------- Messwerte ----------
 // Pro Messwert: CSV-Spaltenname, Anzeigename, Einheit, Nachkommastellen.

@@ -9,6 +9,10 @@ static bool     s_recording     = false;
 static uint32_t s_lastLogMillis = 0;
 static uint32_t s_sampleCount   = 0;
 static String   s_lastSavedPath = "";
+static uint32_t s_logIntervalMs = LOG_INTERVAL_MS;
+constexpr const char* LOG_INTERVAL_STATE_PATH = "/recording_interval.txt";
+
+static uint32_t intervalMinutesFor(uint32_t minutes);
 
 static String joinDirFile(const char* dirPath, const String& entryName) {
   String clean = entryName;
@@ -68,6 +72,16 @@ static bool writeRecordingState(bool recording) {
   state.print(recording ? "1" : "0");
   state.close();
   return true;
+}
+
+static uint32_t readLogIntervalMinutes() {
+  if (!LittleFS.exists(LOG_INTERVAL_STATE_PATH)) return 5;
+  File state = LittleFS.open(LOG_INTERVAL_STATE_PATH, "r");
+  if (!state) return 5;
+  String value = state.readString();
+  state.close();
+  const uint32_t minutes = value.toInt();
+  return intervalMinutesFor(minutes);
 }
 
 static void appendInterruptionMarker() {
@@ -130,6 +144,7 @@ void setupStorage() {
     }
 
     s_recording = true;
+    s_logIntervalMs = readLogIntervalMinutes() * 60UL * 1000UL;
     s_lastLogMillis = millis();
     s_sampleCount = countActiveSamples();
     appendInterruptionMarker();
@@ -210,7 +225,22 @@ static void deleteOldestIfFull() {
   }
 }
 
-bool startMeasurement() {
+static uint32_t intervalMinutesFor(uint32_t minutes) {
+  if (minutes == 2 || minutes == 10) return minutes;
+  return 5;
+}
+
+static bool writeLogIntervalState(uint32_t minutes) {
+  File state = LittleFS.open(LOG_INTERVAL_STATE_PATH, "w");
+  if (!state) return false;
+  state.print(minutes);
+  state.close();
+  return true;
+}
+
+bool startMeasurement(uint32_t intervalMinutes) {
+  intervalMinutes = intervalMinutesFor(intervalMinutes);
+  s_logIntervalMs = intervalMinutes * 60UL * 1000UL;
   ensureMeasurementsDir();
   deleteOldestIfFull();
 
@@ -231,10 +261,12 @@ bool startMeasurement() {
     f.print(CSV_SEP);
     f.print(CSV_HEADER_VALUES[i]);
   }
+  f.print(CSV_SEP);
+  f.print("Status");
   f.print("\r\n");
   f.close();
 
-  if (!writeRecordingState(true)) {
+  if (!writeRecordingState(true) || !writeLogIntervalState(intervalMinutes)) {
     Serial.println("Konnte Messzustand nicht speichern");
     LittleFS.remove(ACTIVE_LOG_PATH);
     return false;
@@ -298,8 +330,12 @@ uint32_t getRecordedSampleCount() {
 uint32_t getNextLogInSec() {
   if (!s_recording) return 0;
   const uint32_t elapsed = millis() - s_lastLogMillis;
-  if (elapsed >= LOG_INTERVAL_MS) return 0;
-  return (LOG_INTERVAL_MS - elapsed) / 1000UL;
+  if (elapsed >= s_logIntervalMs) return 0;
+  return (s_logIntervalMs - elapsed) / 1000UL;
+}
+
+uint32_t getLogIntervalSeconds() {
+  return s_logIntervalMs / 1000UL;
 }
 
 String getLastSavedMeasurement() {
@@ -329,6 +365,10 @@ void writeLogLine() {
     Serial.println("Noch keine Sensorwerte vorhanden - Eintrag uebersprungen");
     return;
   }
+  if (isnan(snap[1])) {
+    Serial.println("Kein gueltiger A0-Rohwert vorhanden - Eintrag uebersprungen");
+    return;
+  }
 
   char dateBuf[24], timeBuf[24], stampBuf[32];
   buildDateTimeStrings(dateBuf, sizeof(dateBuf), timeBuf, sizeof(timeBuf), stampBuf, sizeof(stampBuf));
@@ -351,12 +391,18 @@ void writeLogLine() {
       f.print(CSV_SEP);
       f.print(CSV_HEADER_VALUES[i]);
     }
+    f.print(CSV_SEP);
+    f.print("Status");
     f.print("\r\n");
   }
 
   String line = String(dateBuf) + CSV_SEP + String(timeBuf);
   for (int i = 0; i < NUM_VALUES; i++) {
     line += CSV_SEP + fmtFloat(snap[i], VALUE_DECIMALS[i]);
+  }
+  line += CSV_SEP;
+  if (snap[1] < MOIST_RAW_MIN || snap[1] > MOIST_RAW_MAX) {
+    line += "AUßERHALB_MESSBEREICH";
   }
   line += "\r\n";
   f.print(line);
@@ -374,7 +420,7 @@ void handleLogging() {
   }
 
   const uint32_t now = millis();
-  if ((now - s_lastLogMillis) >= LOG_INTERVAL_MS) {
+  if ((now - s_lastLogMillis) >= s_logIntervalMs) {
     s_lastLogMillis = now;
     writeLogLine();
   }

@@ -21,12 +21,28 @@
   #define SAMPLE_INTERVAL_MS 1000UL
 #endif
 
-#ifndef MOIST_RAW_DRY
-  #define MOIST_RAW_DRY 880.0f
+#ifndef MOIST_RAW_MIN
+  #define MOIST_RAW_MIN 300.0f
 #endif
 
-#ifndef MOIST_RAW_WET
-  #define MOIST_RAW_WET 400.0f
+#ifndef MOIST_RAW_MAX
+  #define MOIST_RAW_MAX 700.0f
+#endif
+
+#ifndef MOIST_FEUCHTE_MIN
+  #define MOIST_FEUCHTE_MIN 50.0f
+#endif
+
+#ifndef MOIST_FEUCHTE_MAX
+  #define MOIST_FEUCHTE_MAX 0.0f
+#endif
+
+#ifndef MOIST_LOG_FACTOR
+  #define MOIST_LOG_FACTOR -56.41f
+#endif
+
+#ifndef MOIST_LOG_OFFSET
+  #define MOIST_LOG_OFFSET 371.88f
 #endif
 
 float    currentValues[NUM_VALUES] = {0.0f, 0.0f};
@@ -35,18 +51,21 @@ bool     haveValues = false;
 
 static uint32_t s_lastSample = 0;
 
-// Rohwert linear zwischen Trocken- und Nasskalibrierung auf 0..100 % abbilden
+// Nur Rohwerte 300..700 auswerten. Die Endpunkte werden gemaess Vorgabe
+// exakt gesetzt; dazwischen gilt die logarithmische Formel.
 static float rawToMoisturePercent(float raw) {
-  const float dry = static_cast<float>(MOIST_RAW_DRY);
-  const float wet = static_cast<float>(MOIST_RAW_WET);
-  const float span = wet - dry;
-
-  if (fabsf(span) < 1e-6f) {
-    return 0.0f;
+  if (!isfinite(raw) || raw < MOIST_RAW_MIN || raw > MOIST_RAW_MAX) {
+    return NAN;
+  }
+  if (raw <= MOIST_RAW_MIN) {
+    return MOIST_FEUCHTE_MIN;
+  }
+  if (raw >= MOIST_RAW_MAX) {
+    return MOIST_FEUCHTE_MAX;
   }
 
-  const float pct = ((raw - dry) * 100.0f) / span;
-  return constrain(pct, 0.0f, 100.0f);
+  const float pct = MOIST_LOG_FACTOR * logf(raw) + MOIST_LOG_OFFSET;
+  return constrain(pct, MOIST_FEUCHTE_MAX, MOIST_FEUCHTE_MIN);
 }
 
 static float readMoistureRaw() {
@@ -88,7 +107,12 @@ void readSensors(float* values) {
   }
 
   const float raw = readMoistureRaw();
-  values[0] = rawToMoisturePercent(raw);
+  const float moisture = rawToMoisturePercent(raw);
+  if (isnan(moisture)) {
+    values[0] = NAN;
+  } else {
+    values[0] = moisture;
+  }
   values[1] = raw;
 }
 

@@ -4,6 +4,7 @@
 #include "storage.h"
 #include <LittleFS.h>
 #include <math.h>
+#include <memory>
 
 static AsyncWebServer server(80);
 
@@ -33,9 +34,9 @@ static String joinMeasurementsPath(const char* dirPath, const String& entryName)
 
 // ---------- Startseite ----------
 
-static void handleRoot(AsyncWebServerRequest* req) {
+static void handleRootLarge(AsyncWebServerRequest* req) {
   String html;
-  html.reserve(6500);
+  html.reserve(22000);
 
   html =
     "<!DOCTYPE html><html lang='de'><head><meta charset='utf-8'>"
@@ -72,6 +73,11 @@ static void handleRoot(AsyncWebServerRequest* req) {
   }
 
   html += "</div>"
+          "<p id='rangeWarning' style='display:none;background:#fee2e2;color:#991b1b;"
+          "padding:10px 12px;border:1px solid #f87171;border-radius:6px;"
+          "font-weight:bold'>Warnung: Die gemessenen Werte liegen außerhalb des Messbereichs des Sensors "
+          "(gültiger Bereich: 300 bis 700). Gemessener A0-Rohwert: "
+          "<span id='rangeWarningRaw'>&ndash;</span></p>"
           "<p class='muted'>Zeit: <span id='t'>&ndash;</span> &middot; "
           "Live-Alter: <span id='age'>&ndash;</span> s<br>"
           "Netz: <span id='net'>&ndash;</span></p>"
@@ -246,9 +252,12 @@ static void handleRoot(AsyncWebServerRequest* req) {
         "document.getElementById('tsbox').style.display=(!d.time||d.ap)?'block':'none';"
         "d.values.forEach((x,i)=>{"
           "document.getElementById('v'+i).textContent="
-            "x.value===null?'–':x.value.toLocaleString('de-DE',"
+            "x.value===null?'':x.value.toLocaleString('de-DE',"
             "{minimumFractionDigits:x.dec,maximumFractionDigits:x.dec});"
         "});"
+        "document.getElementById('rangeWarning').style.display=d.out_of_range?'block':'none';"
+        "document.getElementById('rangeWarningRaw').textContent="
+          "(d.raw===null?'–':d.raw.toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1}));"
         "document.getElementById('btnStart').disabled=!!d.recording;"
         "document.getElementById('btnStop').disabled=!d.recording;"
         "document.getElementById('recStatus').textContent=d.recording"
@@ -308,6 +317,11 @@ static void handleApiValues(AsyncWebServerRequest* req) {
   json += ",\"samples\":" + String(getRecordedSampleCount());
   json += ",\"next_in_s\":" + String(getNextLogInSec());
   json += ",\"last_saved\":\"" + escapeJson(getLastSavedMeasurement()) + "\"";
+  const float rawValue = haveValues ? currentValues[1] : NAN;
+  json += ",\"raw\":" + ((haveValues && !isnan(rawValue)) ? String(rawValue, 1) : String("null"));
+  json += ",\"out_of_range\":" +
+          String(haveValues && !isnan(rawValue) && (rawValue < MOIST_RAW_MIN || rawValue > MOIST_RAW_MAX)
+                 ? "true" : "false");
   json += ",\"values\":[";
   for (int i = 0; i < NUM_VALUES; i++) {
     if (i) json += ",";
@@ -323,7 +337,12 @@ static void handleApiValues(AsyncWebServerRequest* req) {
 }
 
 static void handleApiStart(AsyncWebServerRequest* req) {
-  bool ok = startMeasurement();
+  uint32_t minutes = 5;
+  if (req->hasParam("interval")) {
+    minutes = req->getParam("interval")->value().toInt();
+  }
+  if (minutes != 2 && minutes != 5 && minutes != 10) minutes = 5;
+  bool ok = startMeasurement(minutes);
   req->send(ok ? 200 : 400, "application/json; charset=utf-8", ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
@@ -348,7 +367,7 @@ static void handleApiFiles(AsyncWebServerRequest* req) {
   String json = "{\"used_bytes\":" + String(used) + ",\"total_bytes\":" + String(total) +
                 ",\"free_bytes\":" + String(freeBytes) +
                 ",\"bytes_per_measurement\":48" +
-                ",\"measure_interval_s\":" + String(LOG_INTERVAL_MS / 1000UL) + ",\"files\":[";
+                ",\"measure_interval_s\":" + String(getLogIntervalSeconds()) + ",\"files\":[";
   bool first = true;
 
   if (LittleFS.exists(MEASUREMENTS_DIR)) {
@@ -425,7 +444,34 @@ static void handleDownload(AsyncWebServerRequest* req) {
   if (safeName.length() == 0) safeName = "messung";
   if (!safeName.endsWith(".csv") && !safeName.endsWith(".CSV")) safeName += ".csv";
 
-  AsyncWebServerResponse* response = req->beginResponse(LittleFS, p, "text/csv");
+  File downloadFileHandle = LittleFS.open(p, "r");
+  if (!downloadFileHandle) {
+    req->send(500, "text/plain", "Datei konnte nicht geoeffnet werden");
+    return;
+  }
+
+  const size_t contentLength = downloadFileHandle.size();
+  struct DownloadState {
+    File file;
+  };
+  std::shared_ptr<DownloadState> downloadState = std::make_shared<DownloadState>();
+  downloadState->file = downloadFileHandle;
+
+  AsyncWebServerResponse* response = req->beginResponse("text/csv", contentLength,
+    [downloadState](uint8_t* buffer, size_t bufferLength, size_t) -> size_t {
+      if (!downloadState->file || !downloadState->file.available()) {
+        if (downloadState->file) downloadState->file.close();
+        return 0;
+      }
+      const size_t available = downloadState->file.available();
+      const size_t readLength = available < bufferLength ? available : bufferLength;
+      return downloadState->file.read(buffer, readLength);
+    });
+  if (!response) {
+    downloadState->file.close();
+    req->send(500, "text/plain", "Download konnte nicht vorbereitet werden");
+    return;
+  }
   response->addHeader("Content-Disposition", "attachment; filename=\"" + safeName + "\"");
   req->send(response);
 }
@@ -459,6 +505,99 @@ static void handleDelete(AsyncWebServerRequest* req) {
   } else {
     req->redirect("/?delete=error");
   }
+}
+
+// ---------- Speicher-resistente Startseite ----------
+
+static const char ROOT_HTML[] PROGMEM = R"root(<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP Logger</title><style>
+body{font-family:sans-serif;margin:16px;max-width:780px;color:#1f2933}.cards{display:flex;gap:12px;flex-wrap:wrap}
+.card{border:1px solid #ccc;border-radius:8px;padding:12px 16px;min-width:150px}.l{color:#666;font-size:.85em}.v{font-size:1.8em;font-weight:bold}
+button{padding:8px 14px;border:0;border-radius:6px;margin-right:8px}.start{background:#1f7a3e;color:white}.stop{background:#b42318;color:white}
+.start:disabled{background:#64748b;color:white;opacity:1}
+.recording-dot{display:none;width:14px;height:14px;border-radius:50%;background:#d00000;box-shadow:0 0 0 3px #ffd6d6;margin-right:8px;vertical-align:middle;animation:recordingPulse 1.2s ease-in-out infinite}
+@keyframes recordingPulse{0%,100%{opacity:1}50%{opacity:.35}}
+#recordingTitle{display:flex;align-items:center}
+#warning{display:none;background:#fee2e2;color:#991b1b;padding:10px;border:1px solid #f87171;border-radius:6px;font-weight:bold}
+table{width:100%;border-collapse:collapse}th,td{padding:6px;border-bottom:1px solid #ddd;text-align:left}.muted{color:#666}
+.download-name{width:170px;padding:5px}.download-button{padding:5px 8px;cursor:pointer}
+</style></head><body>
+<h2>ESP8266 Bodenfeuchte-Logger</h2>
+<div class="cards">
+<div class="card"><div class="l">Feuchte (Live)</div><div class="v"><span id="v0">-</span> %</div></div>
+<div class="card"><div class="l">A0 Rohwert (Live)</div><div class="v"><span id="v1">-</span></div></div>
+</div>
+<p id="warning">Warnung: Der gemessene A0-Rohwert liegt außerhalb des Messbereichs des Sensors (300 bis 700). Aktueller Rohwert: <span id="raw">-</span></p>
+<p>Zeit: <span id="time">-</span><br>Netz: <span id="net">-</span></p>
+<h3 id="recordingTitle"><span id="recordingDot" class="recording-dot"></span>Messreihe</h3>
+<label for="interval">Messintervall: </label><select id="interval"><option value="2">alle 2 Minuten</option><option value="5" selected>alle 5 Minuten</option><option value="10">alle 10 Minuten</option></select>
+<p>
+<button id="start" class="start">Messung starten</button><button id="stop" class="stop">Messung stoppen</button>
+</p>
+<p id="status" class="muted">Status wird geladen...</p>
+<h3>Freier Speicher</h3><p id="storage" class="muted">Speicher wird geladen...</p>
+<h3>Gespeicherte Dateien</h3><div id="files">Lade Dateien...</div>
+<script>
+function duration(seconds){
+ seconds=Math.max(0,Math.floor(seconds));const days=Math.floor(seconds/86400);seconds-=days*86400;
+ const hours=Math.floor(seconds/3600);seconds-=hours*3600;const minutes=Math.floor(seconds/60);
+ const parts=[];if(days)parts.push(days+(days===1?' Tag':' Tage'));if(hours||days)parts.push(hours+(hours===1?' Stunde':' Stunden'));parts.push(minutes+(minutes===1?' Minute':' Minuten'));return parts.join(' ');
+}
+async function update(){
+ try{
+  const d=await (await fetch('/api/values',{cache:'no-store'})).json();
+  document.getElementById('time').textContent=d.time||'nicht synchronisiert';
+  document.getElementById('net').textContent=d.net||'-';
+  document.getElementById('v0').textContent=d.out_of_range||d.values[0].value===null?'':Number(d.values[0].value).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
+  document.getElementById('v1').textContent=d.raw===null?'':Number(d.raw).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
+  document.getElementById('warning').style.display=d.out_of_range?'block':'none';
+  document.getElementById('raw').textContent=d.raw===null?'':Number(d.raw).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
+  document.getElementById('start').disabled=!!d.recording;
+  document.getElementById('start').textContent=d.recording?'Messung läuft':'Messung starten';
+  document.getElementById('recordingDot').style.display=d.recording?'inline-block':'none';
+  document.getElementById('stop').disabled=!d.recording;
+  document.getElementById('status').textContent=d.recording?'Messung läuft | Werte: '+d.samples+' | nächster Wert in '+d.next_in_s+' s':'Messung gestoppt';
+ }catch(e){document.getElementById('status').textContent='Keine Verbindung zur API';}
+}
+async function command(path){
+ try{await fetch(path,{method:'POST'});}catch(e){}
+ update();files();
+}
+document.getElementById('start').onclick=()=>command('/api/start?interval='+encodeURIComponent(document.getElementById('interval').value));
+document.getElementById('stop').onclick=()=>command('/api/stop');
+async function files(){
+ try{
+  const d=await (await fetch('/api/files',{cache:'no-store'})).json();
+  const seconds=d.free_bytes/d.bytes_per_measurement*d.measure_interval_s;
+  document.getElementById('storage').textContent=(d.free_bytes/1024).toLocaleString('de-DE',{maximumFractionDigits:0})+' kB frei | ca. '+duration(seconds)+' Messzeit';
+  if(!d.files.length){document.getElementById('files').innerHTML='<p class="muted">Keine Dateien.</p>';return;}
+  const downloadNames={};
+  document.querySelectorAll('.download-name').forEach(input=>{downloadNames[input.id]=input.value;});
+  let h='<table><tr><th>Datei</th><th>Downloadname</th><th>Aktionen</th></tr>';
+  d.files.forEach((f,i)=>{let p=encodeURIComponent(f.path);let nameId='downloadName'+i;h+='<tr><td>'+f.name+'</td><td><input id="'+nameId+'" class="download-name" maxlength="80" placeholder="Leer = Datum/Uhrzeit"></td><td><button class="download-button" data-download data-path="'+p+'" data-name-id="'+nameId+'">Download</button> | <a href="/delete?f='+p+'" onclick="return confirm(\'Datei löschen?\')">Löschen</a></td></tr>';});
+  document.getElementById('files').innerHTML=h+'</table>';
+  Object.keys(downloadNames).forEach(id=>{const input=document.getElementById(id);if(input)input.value=downloadNames[id];});
+  document.querySelectorAll('[data-download]').forEach(button=>{
+   button.addEventListener('click',()=>{
+    const name=document.getElementById(button.dataset.nameId).value.trim();
+    let url='/download?f='+button.dataset.path;
+    if(name) url+='&name='+encodeURIComponent(name);
+    const link=document.createElement('a');
+    link.href=url;
+    link.style.display='none';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+   });
+  });
+ }catch(e){}
+}
+update();files();setInterval(update,1000);setInterval(files,5000);
+</script></body></html>)root";
+
+static void handleRoot(AsyncWebServerRequest* req) {
+  req->send_P(200, "text/html; charset=utf-8", ROOT_HTML);
 }
 
 // ---------- Setup ----------
