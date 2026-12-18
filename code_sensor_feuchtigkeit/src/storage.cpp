@@ -52,6 +52,57 @@ static void ensureMeasurementsDir() {
   }
 }
 
+static bool recordingShouldResume() {
+  if (!LittleFS.exists(RECORDING_STATE_PATH)) return false;
+  File state = LittleFS.open(RECORDING_STATE_PATH, "r");
+  if (!state) return false;
+  String value = state.readString();
+  state.close();
+  value.trim();
+  return value == "1";
+}
+
+static bool writeRecordingState(bool recording) {
+  File state = LittleFS.open(RECORDING_STATE_PATH, "w");
+  if (!state) return false;
+  state.print(recording ? "1" : "0");
+  state.close();
+  return true;
+}
+
+static void appendInterruptionMarker() {
+  if (!LittleFS.exists(ACTIVE_LOG_PATH)) return;
+
+  char d[24], ti[24], st[32];
+  buildDateTimeStrings(d, sizeof(d), ti, sizeof(ti), st, sizeof(st));
+
+  File f = LittleFS.open(ACTIVE_LOG_PATH, "a");
+  if (!f) return;
+  f.print(String(d) + CSV_SEP + String(ti));
+  for (int i = 0; i < NUM_VALUES; i++) {
+    f.print(CSV_SEP);
+    if (i == 0) f.print("### MESSUNTERBRECHUNG: Stromverbindung unterbrochen oder Neustart");
+  }
+  f.print("\r\n");
+  f.close();
+}
+
+static uint32_t countActiveSamples() {
+  if (!LittleFS.exists(ACTIVE_LOG_PATH)) return 0;
+  File f = LittleFS.open(ACTIVE_LOG_PATH, "r");
+  if (!f) return 0;
+
+  uint32_t count = 0;
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    line.trim();
+    if (line.length() == 0 || line.startsWith("Datum") || line.indexOf("MESSUNTERBRECHUNG") >= 0) continue;
+    count++;
+  }
+  f.close();
+  return count;
+}
+
 void setupStorage() {
   if (!LittleFS.begin()) {
     Serial.println("LittleFS nicht lesbar - formatiere...");
@@ -61,7 +112,29 @@ void setupStorage() {
 
   ensureMeasurementsDir();
 
-  if (LittleFS.exists(ACTIVE_LOG_PATH)) {
+  const bool resumeRecording = recordingShouldResume();
+  if (resumeRecording) {
+    if (!LittleFS.exists(ACTIVE_LOG_PATH)) {
+      File f = LittleFS.open(ACTIVE_LOG_PATH, "w");
+      if (f) {
+        f.print("Datum");
+        f.print(CSV_SEP);
+        f.print("Uhrzeit");
+        for (int i = 0; i < NUM_VALUES; i++) {
+          f.print(CSV_SEP);
+          f.print(CSV_HEADER_VALUES[i]);
+        }
+        f.print("\r\n");
+        f.close();
+      }
+    }
+
+    s_recording = true;
+    s_lastLogMillis = millis();
+    s_sampleCount = countActiveSamples();
+    appendInterruptionMarker();
+    Serial.println("Laufende Messung wird nach Strom-/Geräteneustart fortgesetzt");
+  } else if (LittleFS.exists(ACTIVE_LOG_PATH)) {
     char d[24], ti[24], st[32];
     buildDateTimeStrings(d, sizeof(d), ti, sizeof(ti), st, sizeof(st));
     String recovered = String(MEASUREMENTS_DIR) + "/recovered_" + String(st) + ".csv";
@@ -87,8 +160,15 @@ String normPath(const String& name) {
 bool isSafeLogPath(const String& p) {
   if (p.indexOf("..") >= 0) return false;
   const String dirPrefix = String(MEASUREMENTS_DIR) + "/";
-  const bool inMeasurementsCsv = p.startsWith(dirPrefix) && p.endsWith(".csv") && (p != ACTIVE_LOG_PATH);
-  const bool isLegacyRootLog   = p.startsWith("/log_") && p.endsWith(".csv");
+  const bool inMeasurementsCsv =
+    p.startsWith(dirPrefix) &&
+    p.endsWith(".csv") &&
+    p != ACTIVE_LOG_PATH &&
+    p.substring(dirPrefix.length()).indexOf('/') < 0;
+  const bool isLegacyRootLog =
+    p.startsWith("/log_") &&
+    p.endsWith(".csv") &&
+    p.substring(1).indexOf('/') < 0;
   return inMeasurementsCsv || isLegacyRootLog;
 }
 
@@ -154,6 +234,12 @@ bool startMeasurement() {
   f.print("\r\n");
   f.close();
 
+  if (!writeRecordingState(true)) {
+    Serial.println("Konnte Messzustand nicht speichern");
+    LittleFS.remove(ACTIVE_LOG_PATH);
+    return false;
+  }
+
   s_recording     = true;
   s_lastLogMillis = millis();
   s_sampleCount   = 0;
@@ -176,6 +262,7 @@ bool stopMeasurement() {
   }
 
   s_recording = false;
+  writeRecordingState(false);
   ensureMeasurementsDir();
 
   if (!LittleFS.exists(ACTIVE_LOG_PATH)) {

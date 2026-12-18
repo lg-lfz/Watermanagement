@@ -1,6 +1,13 @@
 #include "ota.h"
+#include <ESP8266mDNS.h>
 
 void setupOta() {
+  if (!MDNS.begin(OTA_HOSTNAME)) {
+    Serial.printf("mDNS konnte nicht gestartet werden: %s.local\n", OTA_HOSTNAME);
+  } else {
+    Serial.printf("Webseite erreichbar ueber: http://%s.local/\n", OTA_HOSTNAME);
+  }
+
   ArduinoOTA.setHostname(OTA_HOSTNAME);
   ArduinoOTA.setPassword(OTA_PASSWORD);
 
@@ -20,4 +27,5 @@ void setupOta() {
 
 void handleOta() {
   ArduinoOTA.handle();
+  MDNS.update();
 }

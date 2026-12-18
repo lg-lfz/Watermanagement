@@ -21,11 +21,14 @@
 #ifndef SECRET_AP_PASSWORD
   #define SECRET_AP_PASSWORD "logger1234"   // mind. 8 Zeichen!
 #endif
+#ifndef SECRET_WEB_HOSTNAME
+  #define SECRET_WEB_HOSTNAME "esp-logger"
+#endif
 
 // ---------- Netzwerk / OTA ----------
 constexpr const char* WIFI_SSID               = SECRET_WIFI_SSID;
 constexpr const char* WIFI_PASS               = SECRET_WIFI_PASS;
-constexpr const char* OTA_HOSTNAME            = "esp-logger";   // auch WLAN-Hostname / mDNS
+constexpr const char* OTA_HOSTNAME            = SECRET_WEB_HOSTNAME; // auch WLAN-Hostname / mDNS
 constexpr const char* OTA_PASSWORD            = SECRET_OTA_PASSWORD;
 constexpr uint32_t    WIFI_CONNECT_TIMEOUT_MS = 20000;          // beim Start, danach AP
 constexpr uint32_t    WIFI_RETRY_INTERVAL_MS  = 60000;          // Neuverbindungsversuch
@@ -54,6 +57,7 @@ constexpr bool        DECIMAL_COMMA    = true;                         // 21,5 s
 constexpr float       MAX_FS_USAGE     = 0.90f;                        // ab 90 % Belegung älteste Datei löschen
 constexpr const char* MEASUREMENTS_DIR = "/measurements";              // Ordner für fertige Messungen
 constexpr const char* ACTIVE_LOG_PATH  = "/measurements/active_temp.csv"; // temporäre Datei laufender Messung
+constexpr const char* RECORDING_STATE_PATH = "/recording_state.txt";    // Persistenz für automatische Fortsetzung
 
 // ---------- Feuchtesensor (BerryBase CAP-SHYG an NodeMCU A0) ----------
 constexpr int      MOIST_PIN       = A0;

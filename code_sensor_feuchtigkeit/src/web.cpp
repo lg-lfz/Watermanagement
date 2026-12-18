@@ -52,6 +52,13 @@ static void handleRoot(AsyncWebServerRequest* req) {
     ".btn-start{background:#1f7a3e;color:#fff}"
     ".btn-stop{background:#b42318;color:#fff}"
     "button:disabled{opacity:.45;cursor:not-allowed}"
+    ".storage-status{margin:10px 0;padding:10px 12px;border-left:4px solid #2563eb;background:#eff6ff;font-size:1.08em}"
+    ".storage-status strong{font-size:1.12em}"
+    ".plot-wrap{position:relative;margin:12px 0}"
+    ".plot-tooltip{display:none;position:absolute;pointer-events:none;background:#111827;color:#fff;"
+      "padding:5px 8px;border-radius:4px;font-size:.82em;white-space:nowrap}"
+    "input.download-name{width:190px;padding:6px;border:1px solid #cbd5e1;border-radius:5px;margin-right:6px}"
+    ".download-button{padding:6px 10px;background:#e5e7eb}"
     "table{width:100%;border-collapse:collapse;margin-top:8px}"
     "th,td{padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:left}"
     "</style></head><body>"
@@ -78,52 +85,99 @@ static void handleRoot(AsyncWebServerRequest* req) {
           "<button class='btn-stop' id='btnStop' onclick='cmd(\"/api/stop\")'>Messung stoppen &amp; speichern</button>"
           "</div>"
           "<p class='muted' id='recStatus'>Status wird geladen...</p>"
-          "<div style='margin:12px 0'><canvas id='plotCanvas' width='740' height='220' style='width:100%;max-width:740px;border:1px solid #e5e7eb;border-radius:6px'></canvas></div>";
+          "<div class='plot-wrap'><canvas id='plotCanvas' width='740' height='300' style='width:100%;max-width:740px;height:300px;border:1px solid #e5e7eb;border-radius:6px;background:#fff'></canvas>"
+          "<div id='plotTooltip' class='plot-tooltip'></div></div>";
 
   size_t used = 0, total = 0;
   fsUsage(used, total);
   html += "<hr><h3>Gespeicherte Messdateien</h3>"
-          "<p class='muted'>Speicher: <span id='fsUsed'>" + String(used / 1024) + "</span> / " +
-          "<span id='fsTotal'>" + String(total / 1024) + "</span> KB</p>"
+          "<p class='storage-status'><strong>Speicher</strong><br>"
+          "Belegt: <span id='fsUsed'>" + String(used / 1024) + "</span> KB &middot; "
+          "Gesamt: <span id='fsTotal'>" + String(total / 1024) + "</span> KB &middot; "
+          "<strong>Freier Speicher: <span id='fsFree'>" + String((total > used ? total - used : 0) / 1024) + "</span> KB</strong><br>"
+          "<span id='fsEstimate'>Reichweite wird berechnet...</span></p>"
           "<div id='fileTableWrap'>Lade Dateien...</div>";
 
   html += "<script>"
     "function parseNum(s){if(!s)return NaN;return parseFloat(s.replace(',','.'));}"
-    "function drawPlot(labels,vals){"
+    "function parseCsvTime(date,time){"
+      "if(!date)return null;"
+      "if(/^\\d{4}-\\d{2}-\\d{2}$/.test(date)&&/^\\d{2}:\\d{2}:\\d{2}$/.test(time||'')){"
+        "const dp=date.split('-').map(Number),tp=time.split(':').map(Number);"
+        "const d=new Date(dp[0],dp[1]-1,dp[2],tp[0],tp[1],tp[2]);"
+        "return isNaN(d.getTime())?null:d;"
+      "}"
+      "return null;"
+    "}"
+    "function plotTimeLabel(d,spanDays){"
+      "const p=n=>String(n).padStart(2,'0');"
+      "if(spanDays>1)return p(d.getDate())+'.'+p(d.getMonth()+1)+'. '+p(d.getHours())+':'+p(d.getMinutes());"
+      "return p(d.getHours())+':'+p(d.getMinutes())+(spanDays<0.04?':'+p(d.getSeconds()):'');"
+    "}"
+    "function drawPlot(points){"
       "const c=document.getElementById('plotCanvas');"
       "if(!c||!c.getContext)return;"
+      "c._sourcePoints=points;c._plot=null;"
+      "const rect=c.getBoundingClientRect();"
+      "const cssW=Math.max(320,rect.width||740),cssH=300;"
+      "const dpr=window.devicePixelRatio||1;"
+      "c.width=Math.round(cssW*dpr);c.height=Math.round(cssH*dpr);"
       "const ctx=c.getContext('2d');"
-      "const w=c.width,h=c.height;"
+      "ctx.setTransform(dpr,0,0,dpr,0,0);"
+      "const w=cssW,h=cssH;"
       "ctx.clearRect(0,0,w,h);"
-      "ctx.strokeStyle='#cbd5e1';ctx.lineWidth=1;"
-      "ctx.beginPath();ctx.moveTo(42,14);ctx.lineTo(42,h-26);ctx.lineTo(w-12,h-26);ctx.stroke();"
-      "ctx.fillStyle='#475569';ctx.font='11px sans-serif';"
-      "ctx.fillText('100%',6,20);ctx.fillText('50%',12,Math.round((14+h-26)/2));ctx.fillText('0%',16,h-24);"
-      "if(!vals.length){ctx.fillText('Noch keine 5-Minuten-Messwerte in aktiver Messung',56,42);return;}"
-      "const px0=44,px1=w-16,py0=14,py1=h-26;"
-      "ctx.strokeStyle='#1565c0';ctx.lineWidth=2;ctx.beginPath();"
-      "vals.forEach((v,idx)=>{"
-        "const clamped=Math.max(0,Math.min(100,isNaN(v)?0:v));"
-        "const x=vals.length===1?(px0+px1)/2:px0+(idx/(vals.length-1))*(px1-px0);"
-        "const y=py1-(clamped/100)*(py1-py0);"
-        "if(idx===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);"
-      "});"
+      "const left=58,right=14,top=18,bottom=38;"
+      "const pw=w-left-right,ph=h-top-bottom;"
+      "ctx.fillStyle='#334155';ctx.font='12px sans-serif';"
+      "ctx.textAlign='center';ctx.fillText('Zeit',left+pw/2,h-8);"
+      "ctx.save();ctx.translate(14,top+ph/2);ctx.rotate(-Math.PI/2);ctx.fillText('Feuchtigkeit (%)',0,0);ctx.restore();"
+      "const valid=points.filter(p=>p.time&&Number.isFinite(p.value));"
+      "if(!valid.length){ctx.textAlign='left';ctx.fillText('Noch keine 5-Minuten-Messwerte in aktiver Messung',left+8,top+20);return;}"
+      "const values=valid.map(p=>p.value);"
+      "let rawMin=Math.min(...values),rawMax=Math.max(...values);"
+      "let pad=(rawMax-rawMin)*0.12;if(pad<2)pad=2;"
+      "let yMin=Math.max(0,Math.floor((rawMin-pad)/5)*5);"
+      "let yMax=Math.min(100,Math.ceil((rawMax+pad)/5)*5);"
+      "if(yMax<=yMin){yMin=Math.max(0,yMin-5);yMax=Math.min(100,yMax+5);}"
+      "let tMin=Math.min(...valid.map(p=>p.time.getTime()));"
+      "let tMax=Math.max(...valid.map(p=>p.time.getTime()));"
+      "if(tMax===tMin)tMax=tMin+300000;"
+      "const xFor=t=>left+(t-tMin)/(tMax-tMin)*pw;"
+      "const yFor=v=>top+ph-(v-yMin)/(yMax-yMin)*ph;"
+      "ctx.font='11px sans-serif';ctx.textAlign='right';ctx.textBaseline='middle';"
+      "ctx.strokeStyle='#e2e8f0';ctx.fillStyle='#475569';ctx.lineWidth=1;"
+      "for(let i=0;i<=5;i++){"
+        "const v=yMin+(yMax-yMin)*i/5,y=yFor(v);"
+        "ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(left+pw,y);ctx.stroke();"
+        "ctx.fillText(v.toFixed(v%1?1:0),left-7,y);"
+      "}"
+      "ctx.textAlign='center';ctx.textBaseline='top';"
+      "const spanDays=(tMax-tMin)/86400000;"
+      "for(let i=0;i<=5;i++){"
+        "const t=tMin+(tMax-tMin)*i/5,x=xFor(t);"
+        "ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,top+ph);ctx.stroke();"
+        "ctx.fillText(plotTimeLabel(new Date(t),spanDays),x,top+ph+8);"
+      "}"
+      "ctx.strokeStyle='#94a3b8';ctx.beginPath();ctx.moveTo(left,top);ctx.lineTo(left,top+ph);ctx.lineTo(left+pw,top+ph);ctx.stroke();"
+      "ctx.strokeStyle='#2563eb';ctx.fillStyle='#2563eb';ctx.lineWidth=2;ctx.beginPath();"
+      "valid.forEach((p,i)=>{const x=xFor(p.time.getTime()),y=yFor(p.value);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});"
       "ctx.stroke();"
-      "ctx.fillStyle='#334155';"
-      "ctx.fillText(labels[0]||'',px0,h-8);"
-      "if(labels.length>1)ctx.fillText(labels[labels.length-1]||'',Math.max(px0,px1-85),h-8);"
+      "valid.forEach(p=>{const x=xFor(p.time.getTime()),y=yFor(p.value);ctx.beginPath();ctx.arc(x,y,2.5,0,Math.PI*2);ctx.fill();});"
+      "c._plot={points:valid,xFor,yFor,left,top,pw,ph};"
     "}"
     "async function refreshChart(){"
       "try{"
         "const r=await fetch('/api/active.csv',{cache:'no-store'});"
         "const txt=await r.text();"
         "const lines=txt.trim().split(/\\r?\\n/).filter(Boolean);"
-        "const labels=[],vals=[];"
+        "const points=[];"
         "for(let i=1;i<lines.length;i++){"
           "const p=lines[i].split(';');"
-          "if(p.length>=3){labels.push(p[1]||p[0]);vals.push(parseNum(p[2]));}"
+          "const time=parseCsvTime(p[0],p[1]);"
+          "const value=parseNum(p[2]);"
+          "if(time&&Number.isFinite(value))points.push({time,value});"
         "}"
-        "drawPlot(labels,vals);"
+        "drawPlot(points);"
       "}catch(e){}"
     "}"
     "async function refreshFiles(){"
@@ -133,21 +187,52 @@ static void handleRoot(AsyncWebServerRequest* req) {
         "if(document.getElementById('fsUsed')){"
           "document.getElementById('fsUsed').textContent=Math.round(d.used_bytes/1024);"
           "document.getElementById('fsTotal').textContent=Math.round(d.total_bytes/1024);"
+          "document.getElementById('fsFree').textContent=Math.round(d.free_bytes/1024);"
+          "const seconds=d.free_bytes/d.bytes_per_measurement*d.measure_interval_s;"
+          "document.getElementById('fsEstimate').textContent="
+            "'Freier Speicher reicht bei einer Messung alle '+Math.round(d.measure_interval_s/60)+' Minuten "
+            "ca. '+formatDuration(seconds)+' (Schätzung).';"
         "}"
         "if(!d.files||!d.files.length){"
           "document.getElementById('fileTableWrap').innerHTML='<p class=\"muted\">Noch keine gespeicherten Messdateien vorhanden.</p>';"
           "return;"
         "}"
-        "let rows='<table><tr><th>Datei</th><th>Größe</th><th>Aktionen</th></tr>';"
-        "for(const f of d.files){"
+        "let rows='<table><tr><th>Datei</th><th>Größe</th><th>Downloadname</th><th>Aktionen</th></tr>';"
+        "for(let i=0;i<d.files.length;i++){"
+          "const f=d.files[i];"
           "const enc=encodeURIComponent(f.path);"
           "rows+='<tr><td>'+f.name+'</td><td>'+f.size+' B</td>'"
-          "+'<td><a href=\"/download?f='+enc+'\">CSV Download</a> &middot; '"
+          "+'<td><input class=\"download-name\" id=\"downloadName'+i+'\" placeholder=\"Leer = Datum/Uhrzeit\" maxlength=\"80\"></td>'"
+          "+'<td><button class=\"download-button\" data-download data-path=\"'+enc+'\" data-name-id=\"downloadName'+i+'\">CSV Download</button> &middot; '"
           "+'<a href=\"/delete?f='+enc+'\" onclick=\"return confirm(\\'Datei löschen?\\')\">Löschen</a></td></tr>';"
         "}"
         "rows+='</table>';"
         "document.getElementById('fileTableWrap').innerHTML=rows;"
+        "document.querySelectorAll('[data-download]').forEach(button=>{"
+          "button.addEventListener('click',()=>downloadFile(decodeURIComponent(button.dataset.path),button.dataset.nameId));"
+        "});"
       "}catch(e){}"
+    "}"
+    "function formatDuration(seconds){"
+      "seconds=Math.max(0,Math.floor(seconds));"
+      "const days=Math.floor(seconds/86400);seconds-=days*86400;"
+      "const hours=Math.floor(seconds/3600);seconds-=hours*3600;"
+      "const minutes=Math.floor(seconds/60);"
+      "const parts=[];"
+      "if(days)parts.push(days+(days===1?' Tag':' Tage'));"
+      "if(hours||days)parts.push(hours+(hours===1?' Stunde':' Stunden'));"
+      "parts.push(minutes+(minutes===1?' Minute':' Minuten'));"
+      "return parts.join(' und ');"
+    "}"
+    "function downloadFile(path,nameInputId){"
+      "let name=document.getElementById(nameInputId).value.trim();"
+      "if(!name){"
+        "const d=new Date();"
+        "const p=n=>String(n).padStart(2,'0');"
+        "name=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'_'+p(d.getHours())+'-'+p(d.getMinutes())+'-'+p(d.getSeconds());"
+      "}"
+      "if(!/\\.csv$/i.test(name))name+= '.csv';"
+      "location.href='/download?f='+encodeURIComponent(path)+'&name='+encodeURIComponent(name);"
     "}"
     "async function cmd(url){"
       "try{await fetch(url,{method:'POST'});}catch(e){}"
@@ -176,7 +261,31 @@ static void handleRoot(AsyncWebServerRequest* req) {
         "body:new URLSearchParams({epoch:Math.floor(Date.now()/1000)})})"
       ".then(r=>{document.getElementById('tsmsg').textContent=r.ok?'gesetzt':'Fehler';upd();});"
     "}"
-    "drawPlot([],[]);upd();refreshChart();refreshFiles();"
+    "const plotCanvas=document.getElementById('plotCanvas');"
+    "plotCanvas.addEventListener('mousemove',e=>{"
+      "const plot=plotCanvas._plot;"
+      "if(!plot)return;"
+      "const rect=plotCanvas.getBoundingClientRect();"
+      "const mx=(e.clientX-rect.left)/rect.width* (Math.max(320,rect.width||740));"
+      "const my=(e.clientY-rect.top)/rect.height*300;"
+      "let nearest=null,best=Infinity;"
+      "plot.points.forEach(p=>{"
+        "const x=plot.xFor(p.time.getTime()),y=plot.yFor(p.value);"
+        "const dist=Math.hypot(x-mx,y-my);"
+        "if(dist<best){best=dist;nearest=p;}"
+      "});"
+      "const tooltip=document.getElementById('plotTooltip');"
+      "if(!nearest||best>30){tooltip.style.display='none';return;}"
+      "tooltip.textContent=nearest.time.toLocaleString('de-DE')+' – '+"
+        "nearest.value.toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1})+' %';"
+      "tooltip.style.display='block';"
+      "tooltip.style.left=Math.max(4,Math.min(rect.width-140,e.clientX-rect.left+8))+'px';"
+      "tooltip.style.top=Math.max(4,e.clientY-rect.top-32)+'px';"
+    "});"
+    "plotCanvas.addEventListener('mouseleave',()=>{document.getElementById('plotTooltip').style.display='none';});"
+    "let resizeTimer;"
+    "window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>drawPlot(plotCanvas._sourcePoints||[]),120);});"
+    "drawPlot([]);upd();refreshChart();refreshFiles();"
     "setInterval(upd," + String(SAMPLE_INTERVAL_MS) + ");"
     "setInterval(refreshChart,5000);"
     "setInterval(refreshFiles,5000);"
@@ -235,7 +344,11 @@ static void handleApiFiles(AsyncWebServerRequest* req) {
   size_t used = 0, total = 0;
   fsUsage(used, total);
 
-  String json = "{\"used_bytes\":" + String(used) + ",\"total_bytes\":" + String(total) + ",\"files\":[";
+  const size_t freeBytes = total > used ? total - used : 0;
+  String json = "{\"used_bytes\":" + String(used) + ",\"total_bytes\":" + String(total) +
+                ",\"free_bytes\":" + String(freeBytes) +
+                ",\"bytes_per_measurement\":48" +
+                ",\"measure_interval_s\":" + String(LOG_INTERVAL_MS / 1000UL) + ",\"files\":[";
   bool first = true;
 
   if (LittleFS.exists(MEASUREMENTS_DIR)) {
@@ -290,15 +403,62 @@ static void handleDownload(AsyncWebServerRequest* req) {
     req->send(404, "text/plain", "Nicht gefunden");
     return;
   }
-  req->send(LittleFS, p, "text/csv", true);
+
+  String downloadName;
+  if (req->hasParam("name")) downloadName = req->getParam("name")->value();
+  downloadName.trim();
+
+  if (downloadName.length() == 0) {
+    downloadName = formatLocalTime("%Y-%m-%d_%H-%M-%S");
+    if (downloadName.length() == 0) downloadName = "messung";
+  }
+
+  String safeName;
+  safeName.reserve(downloadName.length());
+  for (size_t i = 0; i < downloadName.length(); i++) {
+    char c = downloadName[i];
+    bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ' ';
+    safeName += allowed ? c : '_';
+  }
+  safeName.trim();
+  if (safeName.length() == 0) safeName = "messung";
+  if (!safeName.endsWith(".csv") && !safeName.endsWith(".CSV")) safeName += ".csv";
+
+  AsyncWebServerResponse* response = req->beginResponse(LittleFS, p, "text/csv");
+  response->addHeader("Content-Disposition", "attachment; filename=\"" + safeName + "\"");
+  req->send(response);
 }
 
 static void handleDelete(AsyncWebServerRequest* req) {
   String p = req->hasParam("f") ? req->getParam("f")->value() : "";
-  if (isSafeLogPath(p) && LittleFS.exists(p)) {
-    LittleFS.remove(p);
+  if (!isSafeLogPath(p)) {
+    req->redirect("/?delete=invalid");
+    return;
   }
-  req->redirect("/");
+
+  if (!LittleFS.exists(p)) {
+    req->redirect("/?delete=missing");
+    return;
+  }
+
+  File file = LittleFS.open(p, "r");
+  if (!file) {
+    req->redirect("/?delete=error");
+    return;
+  }
+  const bool isDirectory = file.isDirectory();
+  file.close();
+  if (isDirectory) {
+    req->redirect("/?delete=invalid");
+    return;
+  }
+
+  if (LittleFS.remove(p)) {
+    req->redirect("/?delete=ok");
+  } else {
+    req->redirect("/?delete=error");
+  }
 }
 
 // ---------- Setup ----------

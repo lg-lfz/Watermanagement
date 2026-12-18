@@ -26,6 +26,9 @@ void setup() {
   setupStorage();
   setupSensors();
   updateCurrentValues();
+  if (isRecording()) {
+    writeLogLine();
+  }
 
   connectWifi();
   setupTime();
